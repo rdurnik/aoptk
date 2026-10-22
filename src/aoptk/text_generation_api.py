@@ -17,14 +17,12 @@ from tenacity import retry_if_exception_type
 from tenacity import stop_after_attempt
 from tenacity import wait_random_exponential
 from aoptk.chemical import Chemical
-from aoptk.effect import Effect
-from aoptk.find_chemical import FindChemical
+from aoptk.find_named_entity import FindNamedEntity
+from aoptk.find_statement import FindStatement
 from aoptk.literature.convert_image import ConvertImage
 from aoptk.literature.convert_pdf_scan import ConvertPDFScan
 from aoptk.literature.find_relevant_publication import FindRelevantPublication
-from aoptk.normalization.normalize_chemical import NormalizeChemical
-from aoptk.relationships.find_relationship import FindRelationship
-from aoptk.relationships.relationship import Relationship
+from aoptk.named_entity import NamedEntity
 from aoptk.relationships.relationship_type import Activation
 from aoptk.relationships.relationship_type import Alleviation
 from aoptk.relationships.relationship_type import Causation
@@ -35,9 +33,11 @@ from aoptk.relationships.relationship_type import Prevention
 from aoptk.relationships.relationship_type import Promotion
 from aoptk.relationships.relationship_type import Regulation
 from aoptk.relationships.relationship_type import RelationshipType
+from aoptk.statement import Statement
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Sequence
     from tenacity import RetryCallState
 
 # Models used when the caller does not choose one. The e-infra endpoint retires models
@@ -105,9 +105,8 @@ class InvalidResponseError(Exception):
 
 
 class TextGenerationAPI(
-    FindChemical,
-    FindRelationship,
-    NormalizeChemical,
+    FindNamedEntity,
+    FindStatement,
     ConvertPDFScan,
     ConvertImage,
     FindRelevantPublication,
@@ -130,20 +129,20 @@ class TextGenerationAPI(
     prompt_backoff_multiplier: float = 0.5
     prompt_backoff_max: float = 30
     prompts_dir: Path = Path(__file__).resolve().parent / "prompts"
-    chemical_prompt_template: str = "chemical_prompt.txt"
-    relationship_text_prompt_template: str = "relationship_text_prompt.txt"
-    relationship_text_images_prompt_template: str = "relationship_text_images_prompt.txt"
-    relationships_table_prompt_template: str = "relationships_table_prompt.txt"
+    named_entity_prompt_template: str = "named_entity_prompt.txt"
+    statement_text_prompt_template: str = "statement_text_prompt.txt"
+    statement_text_images_prompt_template: str = "statement_text_images_prompt.txt"
+    statements_table_prompt_template: str = "statements_table_prompt.txt"
     normalization_prompt_template: str = "normalization_prompt.txt"
     convert_pdf_scan_prompt_template: str = "convert_pdf_scan_prompt.txt"
     convert_image_prompt_template: str = "convert_image_prompt.txt"
     find_relevant_publications_prompt_template: str = "find_relevant_publications_prompt.txt"
     categorize_text_prompt_template: str = "categorize_text_prompt.txt"
 
-    specification_relationship_text_prompt: str = ""
+    specification_statement_text_prompt: str = ""
     specification_categorization_prompt: str = ""
 
-    invalid_chemical_response_patterns: typing.ClassVar[list[str]] = ["\n-", "\n*", "\n1.", "\n"]
+    invalid_entity_response_patterns: typing.ClassVar[list[str]] = ["\n-", "\n*", "\n1.", "\n"]
     invalid_normalization_response_patterns: typing.ClassVar[list[str]] = ["\n-", "\n*", "\n1.", "\n", " ; "]
 
     def __init__(
@@ -162,54 +161,73 @@ class TextGenerationAPI(
             timeout=self.timeout,
         )
 
-    def find_relationships_in_text(
+    def find_statements(
         self,
         text: str,
-        chemicals: list[Chemical],
-        effects: list[Effect],
+        subjects: Sequence[NamedEntity],
+        objects: Sequence[NamedEntity],
         relationship_types: list[RelationshipType],
-    ) -> list[Relationship]:
-        """Find relationships between chemicals and effects.
+    ) -> list[Statement]:
+        """Find statements between subjects and objects.
 
         Args:
             text (str): The input text.
-            chemicals (list[Chemical]): List of chemical entities.
-            effects (list[Effect]): List of effect entities.
+            subjects (Sequence[NamedEntity]): Subject entities, all of one type.
+            objects (Sequence[NamedEntity]): Object entities.
             relationship_types (list[RelationshipType]): The relationship types to classify.
         """
-        relationships = []
-        for chemical, effect, relationship_type in product(chemicals, effects, relationship_types):
-            if (response := self._relationship_prompt(text, chemical, effect, relationship_type)) and (
-                relationship := self._select_relationship_type(response, relationship_type)
+        self._check_exclusive_subjects(subjects)
+        statements = []
+        for subject, obj, relationship_type in product(subjects, objects, relationship_types):
+            if (response := self._statement_prompt(text, subject, obj, relationship_type)) and (
+                predicate := self._select_relationship_type(response, relationship_type)
             ):
-                relationships.append(
-                    Relationship(relationship_type=relationship, chemical=chemical, effect=effect, context=text),
+                statements.append(
+                    Statement(subject=subject, predicate=predicate, obj=obj, context=text),
                 )
-        return relationships
+        return statements
 
-    def _relationship_prompt(
+    @staticmethod
+    def _check_exclusive_subjects(subjects: Sequence[NamedEntity]) -> None:
+        """Reject mixed subject types, which one analysis run never combines.
+
+        Subjects are interchangeable but exclusive: a run uses either chemicals
+        or genes as subjects, never both, so mixing is a silent correctness bug
+        rather than a supported query.
+
+        Args:
+            subjects (Sequence[NamedEntity]): The subject entities to check.
+        """
+        labels = {type(subject).prompt_label for subject in subjects}
+        if len(labels) > 1:
+            message = f"Subjects must all be of one type, got {sorted(labels)}."
+            raise ValueError(message)
+
+    def _statement_prompt(
         self,
         text: str,
-        chemical: Chemical,
-        effect: Effect,
+        subject: NamedEntity,
+        obj: NamedEntity,
         relationship_type: RelationshipType,
     ) -> str:
-        """Classify the relationship between a chemical and an effect.
+        """Classify the relationship between a subject and an object.
 
         Args:
             text (str): The input text.
-            chemical (Chemical): The chemical entity.
-            effect (Effect): The effect entity.
+            subject (NamedEntity): The subject entity.
+            obj (NamedEntity): The object entity.
             relationship_type (RelationshipType): The relationship type to classify.
         """
         content = self._render_prompt(
-            self.relationship_text_prompt_template,
+            self.statement_text_prompt_template,
             text=text,
-            chem=chemical.name,
-            effect=effect.name,
+            subject=subject.name,
+            subject_label=type(subject).prompt_label,
+            object=obj.name,
+            object_label=type(obj).prompt_label,
             rel_type=relationship_type,
             other_topics=other_topics_labels(relationship_type),
-            specification_relationship_text_prompt=self.specification_relationship_text_prompt,
+            specification_statement_text_prompt=self.specification_statement_text_prompt,
         )
 
         return self._prompt(content)
@@ -294,20 +312,34 @@ class TextGenerationAPI(
             return relationship_type.negative
         return None
 
-    def find_chemicals(self, text: str) -> list[Chemical]:
-        """Find chemicals in the given text.
+    def find_named_entities(self, text: str, entity_type: type[NamedEntity]) -> list[NamedEntity]:
+        """Find named entities of the given type in the given text.
 
-        A response rejected by the chemical validation rules is re-requested before it is
-        parsed, and the last attempt is used if none of them is accepted.
+        A response rejected by the entity validation rules is re-requested before it
+        is parsed, and the last attempt is used if none of them is accepted.
 
         Args:
-            text (str): The input text to search for chemicals.
+            text (str): The input text to search for entities.
+            entity_type (type[NamedEntity]): The type of entity to find, e.g. `Chemical` or `Gene`.
         """
-        validator = self._response_validator(self.invalid_chemical_response_patterns)
-        response = self._prompt(self._render_prompt(self.chemical_prompt_template, text=text), validator).lower()
-        if response == "none" or self.is_invalid_response(response, self.invalid_chemical_response_patterns):
+        validator = self._response_validator(self.invalid_entity_response_patterns)
+        response = self._prompt(
+            self._render_prompt(
+                self.named_entity_prompt_template,
+                text=text,
+                entity_label=entity_type.prompt_label,
+                prompt_guidance=entity_type.prompt_guidance,
+            ),
+            validator,
+        )
+        if entity_type.lowercase_names:
+            response = response.lower()
+        if response.strip().lower() == "none" or self.is_invalid_response(
+            response,
+            self.invalid_entity_response_patterns,
+        ):
             return []
-        return [Chemical(name=chem.strip().lower()) for chem in response.split(" ; ")] if response.strip() else []
+        return [entity_type(name=entity.strip()) for entity in response.split(" ; ")] if response.strip() else []
 
     def _response_validator(self, invalid_response_patterns: list[str]) -> Callable[[str], bool]:
         """Build a `_prompt` validator that rejects answers matching the given patterns.
@@ -342,102 +374,122 @@ class TextGenerationAPI(
             base64_image = base64.b64encode(image_file.read()).decode("utf-8")
         return base64_image, mime_type
 
-    def _process_colon_separated_relationships_response(
+    def _process_colon_separated_statements_response(
         self,
         response: str,
-        effect: Effect,
+        obj: NamedEntity,
         relationship_type: RelationshipType,
-        image_path: str,
-    ) -> list[Relationship]:
-        """Process the response from the model that is colon seperated.
+        subject_type: type[NamedEntity],
+        context: str,
+    ) -> list[Statement]:
+        """Process the response from the model that is colon separated.
 
         Args:
             response (str): The response from the model.
-            effect (Effect): The effect entity.
+            obj (NamedEntity): The object entity.
             relationship_type (RelationshipType): The relationship type to classify.
-            context (str): The path to the image, used for context in the relationship.
-            image_path (str): The path to the image, used for context in the relationship.
+            subject_type (type[NamedEntity]): The type of subject entity named in the response.
+            context (str): The context stored on the created statements, e.g. "table".
         """
-        relationships = []
+        statements = []
         for raw_line in response.splitlines():
             line = raw_line.strip()
             if " : " not in line:
                 continue
 
-            chem_name, classification = line.split(" : ", 1)
-            chem_name = chem_name.strip().lower()
+            subject_name, classification = line.split(" : ", 1)
+            subject_name = subject_name.strip()
+            if subject_type.lowercase_names:
+                subject_name = subject_name.lower()
             classification = classification.strip().lower()
 
-            relationship = self._select_relationship_type(classification, relationship_type)
-            if relationship is None:
+            predicate = self._select_relationship_type(classification, relationship_type)
+            if predicate is None:
                 continue
 
-            relationships.append(
-                Relationship(
-                    relationship_type=relationship,
-                    chemical=Chemical(name=chem_name),
-                    effect=effect,
-                    context=Path(image_path).stem,
+            statements.append(
+                Statement(
+                    subject=subject_type(name=subject_name),
+                    predicate=predicate,
+                    obj=obj,
+                    context=context,
                 ),
             )
 
-        return relationships
+        return statements
 
-    def find_relationships_in_table(
+    def find_statements_in_table(
         self,
         table_df: pd.DataFrame,
-        effects: list[Effect],
+        objects: Sequence[NamedEntity],
         relationship_types: list[RelationshipType],
-    ) -> list[Relationship]:
-        """Find relationships between chemicals and effects in a table.
+        subject_type: type[NamedEntity],
+    ) -> list[Statement]:
+        """Find statements between subjects and objects in a table.
 
         Args:
             table_df (pd.DataFrame): Pandas DataFrame.
+            objects (Sequence[NamedEntity]): Object entities.
             relationship_types (list[RelationshipType]): The relationship types to classify.
-            effects (list[Effect]): List of effect entities.
+            subject_type (type[NamedEntity]): The type of subject entity to discover in the table.
         """
-        relationships = []
-        for effect, relationship_type in product(effects, relationship_types):
-            relationships.extend(
-                self._classify_relationships_in_table(
+        statements = []
+        for obj, relationship_type in product(objects, relationship_types):
+            statements.extend(
+                self._classify_statements_in_table(
                     table_df,
-                    effect,
+                    obj,
                     relationship_type,
+                    subject_type,
                 ),
             )
-        return relationships
+        return statements
 
-    def _classify_relationships_in_table(
+    def _classify_statements_in_table(
         self,
         table_df: pd.DataFrame,
-        effect: Effect,
+        obj: NamedEntity,
         relationship_type: RelationshipType,
-    ) -> list[Relationship]:
-        """Classify relationships between chemicals and an effect in a table.
+        subject_type: type[NamedEntity],
+    ) -> list[Statement]:
+        """Classify statements between subjects and an object in a table.
 
         Args:
             table_df (pd.DataFrame): Pandas DataFrame.
-            effect (Effect): The effect entity.
+            obj (NamedEntity): The object entity.
             relationship_type (RelationshipType): The relationship type to classify.
-
-        Returns:
-            list[Relationship]: List of relationships found in the table.
+            subject_type (type[NamedEntity]): The type of subject entity to discover in the table.
         """
         table_text = table_df.to_csv(index=False)
 
         content = self._render_prompt(
-            self.relationships_table_prompt_template,
-            effect=effect.name,
+            self.statements_table_prompt_template,
+            object=obj.name,
+            object_label=type(obj).prompt_label,
+            subject_label=subject_type.prompt_label,
+            prompt_guidance=subject_type.prompt_guidance,
             rel_type=relationship_type,
             table=table_text,
         )
 
         if response := self._prompt(content):
-            return self._process_colon_separated_relationships_response(response, effect, relationship_type, "table")
+            return self._process_colon_separated_statements_response(
+                response,
+                obj,
+                relationship_type,
+                subject_type,
+                "table",
+            )
         return []
 
-    def normalize_chemical(self, chemical: Chemical, chemical_list: list[Chemical]) -> Chemical:
+    def select_chemical(self, chemical: Chemical, chemical_list: list[Chemical]) -> Chemical:
         """Normalize the chemical name by finding a matching name in the chemical list.
+
+        This is a selection against a caller-provided list, not an implementation of
+        the `NormalizeChemical` interface: that interface normalizes against an
+        external resource (PubChem, MeSH) from the chemical alone, while this
+        method needs the candidate list and is therefore deliberately not
+        substitutable for it.
 
         Args:
             chemical (Chemical): The chemical to normalize.
@@ -501,56 +553,68 @@ class TextGenerationAPI(
             return response
         return ""
 
-    def find_relationships_in_text_and_images(
+    def find_statements_in_text_and_images(
         self,
         text: str,
         image_paths: list[str],
+        objects: Sequence[NamedEntity],
         relationship_types: list[RelationshipType],
-        effects: list[Effect],
-    ) -> list[Relationship]:
-        """Find relationships between chemicals and effects in the given text and images combined.
+        subject_type: type[NamedEntity],
+    ) -> list[Statement]:
+        """Find statements between subjects and objects in the given text and images combined.
 
         Args:
             text (str): The input text.
             image_paths (list[str]): List of paths to images.
+            objects (Sequence[NamedEntity]): Object entities.
             relationship_types (list[RelationshipType]): The relationship types to classify.
-            effects (list[Effect]): List of effect entities.
+            subject_type (type[NamedEntity]): The type of subject entity to discover in the text and images.
         """
-        relationships = []
-        for effect, relationship_type in product(effects, relationship_types):
-            relationships.extend(
-                self._classify_relationships_in_text_and_images(text, image_paths, effect, relationship_type),
+        statements = []
+        for obj, relationship_type in product(objects, relationship_types):
+            statements.extend(
+                self._classify_statements_in_text_and_images(
+                    text,
+                    image_paths,
+                    obj,
+                    relationship_type,
+                    subject_type,
+                ),
             )
-        return relationships
+        return statements
 
-    def _classify_relationships_in_text_and_images(
+    def _classify_statements_in_text_and_images(
         self,
         text: str,
         image_paths: list[str],
-        effect: Effect,
+        obj: NamedEntity,
         relationship_type: RelationshipType,
-    ) -> list[Relationship]:
-        """Classify relationships between chemicals and an effect in the given text and images combined.
+        subject_type: type[NamedEntity],
+    ) -> list[Statement]:
+        """Classify statements between subjects and an object in the given text and images combined.
 
         Args:
             text (str): The input text.
             image_paths (list[str]): List of paths to images.
-            effect (Effect): The effect entity.
+            obj (NamedEntity): The object entity.
             relationship_type (RelationshipType): The relationship type to classify.
+            subject_type (type[NamedEntity]): The type of subject entity to discover in the text and images.
         """
         encoded_images = [self._encode_image(image_path) for image_path in image_paths]
 
-        relationships = []
+        statements = []
 
         content: list[ChatCompletionContentPartParam] = [
             {
                 "type": "text",
                 "text": self._render_prompt(
-                    self.relationship_text_images_prompt_template,
+                    self.statement_text_images_prompt_template,
                     text=text,
-                    effect=effect.name,
+                    object=obj.name,
+                    object_label=type(obj).prompt_label,
+                    subject_label=subject_type.prompt_label,
+                    prompt_guidance=subject_type.prompt_guidance,
                     rel_type=relationship_type,
-                    other_topics=other_topics_labels(relationship_type),
                 ),
             },
         ]
@@ -566,15 +630,16 @@ class TextGenerationAPI(
         response = self._prompt(content)
 
         if response:
-            relationships.extend(
-                self._process_colon_separated_relationships_response(
+            statements.extend(
+                self._process_colon_separated_statements_response(
                     response,
-                    effect,
+                    obj,
                     relationship_type,
+                    subject_type,
                     "text and images",
                 ),
             )
-        return relationships
+        return statements
 
     def convert_image(
         self,

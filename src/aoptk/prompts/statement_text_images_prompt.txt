@@ -1,0 +1,31 @@
+Task:
+Analyze the provided Context and Images.
+
+Step 1 - {{ subject_label }} Extraction:
+- Identify all {{ subject_label }} entities.
+{{ prompt_guidance }}
+Step 2 - Relationship Evaluation:
+Determine whether each {{ subject_label }} {{ rel_type.positive_verb }} the {{ object_label }} "{{ object }}".
+Treat synonyms of the {{ object_label }} as equivalent.
+
+Output Rules:
+- Only output {{ subject_label }}s with a clear positive or negative relationship.
+- Exclude {{ subject_label }}s with no clear relationship.
+- If none qualify, output exactly:
+none
+
+Format:
+{{ subject_label }}_name : relationship
+
+Where relationship must be exactly:
+{{ rel_type.positive }}
+{{ rel_type.negative }}
+
+Strict:
+- {{ subject_label }} names must be full names.
+- No blank relationships.
+- No extra text.
+- One {{ subject_label }} per line.
+
+Context:
+{{ text }}

@@ -1,7 +1,9 @@
 from __future__ import annotations
+from typing import ClassVar
+from aoptk.named_entity import NamedEntity
 
 
-class Chemical:
+class Chemical(NamedEntity):
     """Data structure representing a chemical.
 
     Instances are considered equal when their `name` values are equal.
@@ -9,13 +11,23 @@ class Chemical:
     or set members.
     """
 
+    prompt_label: ClassVar[str] = "chemical"
+    prompt_guidance: ClassVar[str] = (
+        "Include individual chemicals and metabolites.\n"
+        "Replace all chemical abbreviations with their full chemical names.\n"
+        "Do not modify, interpret, or expand chemical formulas (e.g., NaCl); keep them exactly as written.\n"
+        "Always write chemical names in lowercase.\n"
+        "Refrain from describing groups of chemicals as discrete chemical entities "
+        "(e.g., pesticides, plastics, proteins)."
+    )
+
     def __init__(self, name: str):
         """Create a `Chemical`.
 
         Args:
             name: The given name of the chemical.
         """
-        self._name = name
+        super().__init__(name)
         self._heading: str | None = None
         self._synonyms: set[str] = set()
 
@@ -48,11 +60,6 @@ class Chemical:
         """
         self._heading = value
 
-    @property
-    def name(self) -> str:
-        """Return the chemical's name."""
-        return self._name
-
     def __all_names(self) -> set[str]:
         """Get all names for the chemical.
 
@@ -76,10 +83,6 @@ class Chemical:
             bool: True if any of the names match, False otherwise.
         """
         return not self.__all_names().isdisjoint(other.__all_names())
-
-    def __str__(self) -> str:
-        """Return a human-friendly string for the chemical (its name)."""
-        return self._name
 
     def __eq__(self, other: object) -> bool:
         """Compare two Chemical instances for equality.
@@ -126,8 +129,9 @@ class Chemical:
     def __hash__(self) -> int:
         """Return a hash based on the chemical name.
 
-        This ensures objects that compare equal also have the same hash,
-        which is required for correct behaviour in sets and dict keys.
+        Defined alongside ``__eq__`` because a class that overrides ``__eq__``
+        without overriding ``__hash__`` would become unhashable, and chemicals
+        are used as dict keys and set members.
         """
         return hash(self.name)
 

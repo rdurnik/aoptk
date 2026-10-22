@@ -1,0 +1,25 @@
+Task:
+Given the Context, determine whether the {{ subject_label }} {{ subject }} {{ rel_type.positive_verb }} the {{ object_label }} {{ object }}.
+{{ specification_statement_text_prompt }}
+
+{{ object_label }} synonyms:
+- Treat common synonyms or equivalent terms as the same {{ object_label }}.
+- Always map any synonym in the Context to the target {{ object_label }} before evaluating.
+
+Decision rules:
+- Return {{ rel_type.positive }} if the Context explicitly states that {{ subject_label }} {{ subject }} {{ rel_type.positive_verb }} {{ object_label }} {{ object }}.
+- Return {{ rel_type.negative }} if the Context explicitly states that {{ subject_label }} {{ subject }} {{ rel_type.negative_verb }} {{ object_label }} {{ object }}.
+- Return "none" if:
+    - The {{ subject_label }} or the {{ object_label }} is not mentioned, or
+    - No direct relationship is stated, or
+    - The statement is speculative, conditional, or indirect (e.g., uses "may", "might", "could").
+- VERY IMPORTANT: In all other cases: {{ other_topics }} relationships - return "none".
+
+Output:
+Return exactly one of the following, with no extra text:
+{{ rel_type.positive }}
+{{ rel_type.negative }}
+none
+
+Context:
+{{ text }}

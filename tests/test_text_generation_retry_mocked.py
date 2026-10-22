@@ -78,7 +78,7 @@ def test_extraction_fails_loudly_when_an_attempt_is_empty_after_an_invalid_one(m
     api, create = mocked_api(mocker, BULLETED_RESPONSE, None)
 
     with pytest.raises(LLMFailureError):
-        api.find_chemicals(CHEMICAL_TEXT)
+        api.find_named_entities(CHEMICAL_TEXT, Chemical)
     assert create.call_count == TextGenerationAPI.prompt_attempts
 
 
@@ -86,7 +86,7 @@ def test_find_chemicals_retries_invalid_answer_and_keeps_the_valid_one(mocker: M
     """A bulleted answer is re-requested, and the semicolon separated one is parsed."""
     api, create = mocked_api(mocker, BULLETED_RESPONSE, TWO_CHEMICALS_RESPONSE)
 
-    result = api.find_chemicals(CHEMICAL_TEXT)
+    result = api.find_named_entities(CHEMICAL_TEXT, Chemical)
 
     assert [chem.name for chem in result] == ["thioacetamide", "methotrexate"]
     assert create.call_count == 2
@@ -96,7 +96,7 @@ def test_find_chemicals_returns_no_chemicals_when_every_answer_is_invalid(mocker
     """The documented empty-list contract holds even when every attempt is rejected."""
     api, create = mocked_api(mocker, BULLETED_RESPONSE)
 
-    assert api.find_chemicals(CHEMICAL_TEXT) == []
+    assert api.find_named_entities(CHEMICAL_TEXT, Chemical) == []
     assert create.call_count == TextGenerationAPI.prompt_attempts
 
 

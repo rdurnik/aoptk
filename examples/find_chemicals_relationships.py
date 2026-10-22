@@ -4,23 +4,23 @@ import pandas as pd
 from openai import APIError
 from aoptk.chemical import Chemical
 from aoptk.effect import Effect
-from aoptk.relationships.relationship import Relationship
 from aoptk.relationships.relationship_type import Causation
 from aoptk.relationships.relationship_type import Inhibition
+from aoptk.statement import Statement
 from aoptk.text_generation_api import LLMFailureError
 from aoptk.text_generation_api import TextGenerationAPI
 
 litellm_api_key = os.getenv("LITELLM_API_KEY")
 
 
-def write_relationships(publication_id: str, relationships: list[Relationship]) -> None:
-    """Writes the relationships to a TSV file."""
+def write_statements(publication_id: str, statements: list[Statement]) -> None:
+    """Writes the statements to a TSV file."""
     Path("relationships").mkdir(exist_ok=True)
     with Path(f"relationships/{publication_id}.tsv").open("w") as f_out:
         f_out.write("id\tchemical\teffect\trelationship\n")
         f_out.writelines(
-            f"{publication_id}\t{relationship.chemical}\t{relationship.effect}\t{relationship.relationship_type}\n"
-            for relationship in relationships
+            f"{publication_id}\t{statement.subject}\t{statement.obj}\t{statement.predicate}\n"
+            for statement in statements
         )
 
 
@@ -48,15 +48,15 @@ for publication in publications:
 
     try:
         if not Path(f"chemicals/{publication_id}.tsv").exists():
-            write_chemicals(publication_id, api.find_chemicals(text))
+            write_chemicals(publication_id, api.find_named_entities(text, Chemical))
 
         chemicals = pd.read_csv(f"chemicals/{publication_id}.tsv", sep="\t")["name"].tolist()
-        relationships = TextGenerationAPI(api_key=litellm_api_key).find_relationships_in_text(
+        statements = TextGenerationAPI(api_key=litellm_api_key).find_statements(
             text=text,
-            chemicals=[Chemical(name=name) for name in chemicals],
-            effects=effects,
+            subjects=[Chemical(name=name) for name in chemicals],
+            objects=effects,
             relationship_types=relationship_types,
         )
-        write_relationships(publication_id, relationships)
+        write_statements(publication_id, statements)
     except (LLMFailureError, APIError):
         failed.append(publication)
