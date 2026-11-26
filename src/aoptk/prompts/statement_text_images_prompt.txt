@@ -15,11 +15,14 @@ Output Rules:
 none
 
 Format:
-{{ subject_label }}_name : relationship
+{{ subject_label }}_name : relationship : sentence : reasoning
 
-Where relationship must be exactly:
+Where:
+- relationship must be exactly:
 {{ rel_type.positive }}
 {{ rel_type.negative }}
+- sentence must be the single VERBATIM sentence from the Context that supports the relationship, copied exactly, or the word none when the evidence comes only from an image.
+- reasoning must be a short justification of the classification, two sentences maximum.
 
 Strict:
 - {{ subject_label }} names must be full names.

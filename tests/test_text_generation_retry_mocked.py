@@ -3,13 +3,18 @@
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import Mock
+import pandas as pd
 import pytest
 from pytest_mock import MockerFixture
 from aoptk.chemical import Chemical
+from aoptk.effect import Effect
+from aoptk.relationships.relationship_type import Inhibition
+from aoptk.statement import Statement
 from aoptk.text_generation_api import LLMFailureError
 from aoptk.text_generation_api import TextGenerationAPI
 
 CHEMICAL_TEXT = "Paracetamol is toxic to the liver."
+STATEMENT_TEXT = "Thioacetamide inhibits liver fibrosis."
 # A bulleted answer only counts as invalid once it carries a newline, because the patterns are
 # matched against the answer after stripping - a bullet at the very start is stripped away.
 BULLETED_RESPONSE = "- thioacetamide\n- methotrexate"
@@ -117,3 +122,117 @@ def test_normalization_keeps_the_original_name_when_every_answer_is_invalid(mock
 
     assert api._find_matching_name(TRICHLORFON, CHEMICAL_LIST) == TRICHLORFON
     assert create.call_count == TextGenerationAPI.prompt_attempts
+
+
+def find_one_statement(api: TextGenerationAPI) -> list[Statement]:
+    """Classify the single subject-object pair used by the evidence-retrying tests below.
+
+    Args:
+        api (TextGenerationAPI): The API whose completion endpoint is mocked.
+    """
+    return api.find_statements(
+        STATEMENT_TEXT,
+        [Chemical(name="thioacetamide")],
+        [Effect(name="liver fibrosis")],
+        [Inhibition()],
+    )
+
+
+def test_statement_retries_answer_quoting_a_sentence_absent_from_the_text(mocker: MockerFixture):
+    """A quoted sentence the text does not contain is re-requested, the quoting answer is parsed."""
+    api, create = mocked_api(
+        mocker,
+        "inhibition : Ethanol inhibits liver fibrosis. : The text implies it.",
+        "inhibition : Thioacetamide inhibits liver fibrosis. : Stated directly.",
+    )
+
+    statements = find_one_statement(api)
+
+    assert len(statements) == 1
+    assert statements[0].evidence is not None
+    assert statements[0].evidence.sentence == "Thioacetamide inhibits liver fibrosis."
+    assert create.call_count == 2
+
+
+def test_statement_keeps_statement_without_unverified_sentence_when_budget_is_exhausted(
+    mocker: MockerFixture,
+):
+    """A rejected answer still yields the statement once the budget runs out, minus the fake quote."""
+    api, create = mocked_api(mocker, "inhibition : Ethanol inhibits liver fibrosis. : The text implies it.")
+
+    statements = find_one_statement(api)
+
+    assert len(statements) == 1
+    assert statements[0].predicate == Inhibition().positive
+    assert statements[0].evidence is not None
+    assert statements[0].evidence.sentence is None
+    assert statements[0].evidence.reasoning == "The text implies it."
+    assert create.call_count == TextGenerationAPI.prompt_attempts
+
+
+def test_statement_answer_without_evidence_fields_is_not_retried(mocker: MockerFixture):
+    """A bare label carries no claim, so the verifiability validator accepts it at once."""
+    api, create = mocked_api(mocker, "inhibition")
+
+    statements = find_one_statement(api)
+
+    assert len(statements) == 1
+    assert statements[0].evidence is None
+    assert create.call_count == 1
+
+
+def test_statement_accepts_claim_matching_after_whitespace_normalization(mocker: MockerFixture):
+    """Runs of whitespace are collapsed on both sides, so spacing differences are not hallucinations."""
+    api, create = mocked_api(mocker, "inhibition : Thioacetamide  inhibits liver fibrosis. : Stated directly.")
+
+    statements = find_one_statement(api)
+
+    assert create.call_count == 1
+    assert len(statements) == 1
+    assert statements[0].evidence is not None
+    assert statements[0].evidence.sentence == "Thioacetamide  inhibits liver fibrosis."
+
+
+def test_table_retries_answer_quoting_a_sentence_absent_from_the_table(mocker: MockerFixture):
+    """The verifiability validator guards the table path against the CSV text of the table."""
+    api, create = mocked_api(
+        mocker,
+        "thioacetamide : inhibition : Ethanol inhibits liver fibrosis. : Invented.",
+        "thioacetamide : inhibition : Thioacetamide inhibits liver fibrosis. : Stated in the row.",
+    )
+
+    statements = api.find_statements_in_table(
+        table_df=pd.DataFrame({"observation": ["Thioacetamide inhibits liver fibrosis."]}),
+        objects=[Effect(name="liver fibrosis")],
+        relationship_types=[Inhibition()],
+        subject_type=Chemical,
+    )
+
+    assert len(statements) == 1
+    assert statements[0].evidence is not None
+    assert statements[0].evidence.sentence == "Thioacetamide inhibits liver fibrosis."
+    assert statements[0].evidence.source == "table"
+    assert create.call_count == 2
+
+
+def test_text_and_images_retries_answer_quoting_a_sentence_absent_from_the_text(mocker: MockerFixture):
+    """The verifiability validator guards the text and images path against the provided text."""
+    api, create = mocked_api(
+        mocker,
+        "thioacetamide : inhibition : Ethanol inhibits liver fibrosis. : Invented.",
+        "thioacetamide : inhibition : Thioacetamide inhibits liver fibrosis. : Stated in the context.",
+    )
+
+    statements = api.find_statements_in_text_and_images(
+        STATEMENT_TEXT,
+        ["tests/test_data/test_figures/gjic.jpeg"],
+        [Effect(name="liver fibrosis")],
+        [Inhibition()],
+        subject_type=Chemical,
+    )
+
+    assert len(statements) == 1
+    assert statements[0].evidence is not None
+    assert statements[0].evidence.sentence == "Thioacetamide inhibits liver fibrosis."
+    assert statements[0].evidence.source == "text and images"
+    assert create.call_count == 2

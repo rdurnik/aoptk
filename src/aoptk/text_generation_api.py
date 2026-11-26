@@ -17,6 +17,7 @@ from tenacity import retry_if_exception_type
 from tenacity import stop_after_attempt
 from tenacity import wait_random_exponential
 from aoptk.chemical import Chemical
+from aoptk.evidence import Evidence
 from aoptk.find_named_entity import FindNamedEntity
 from aoptk.find_statement import FindStatement
 from aoptk.literature.convert_image import ConvertImage
@@ -179,11 +180,19 @@ class TextGenerationAPI(
         self._check_exclusive_subjects(subjects)
         statements = []
         for subject, obj, relationship_type in product(subjects, objects, relationship_types):
-            if (response := self._statement_prompt(text, subject, obj, relationship_type)) and (
-                predicate := self._select_relationship_type(response, relationship_type)
-            ):
+            response = self._statement_prompt(text, subject, obj, relationship_type)
+            if not response:
+                continue
+            fields = [field.strip() for field in response.split(" : ", maxsplit=2)]
+            if predicate := self._select_relationship_type(fields[0], relationship_type):
                 statements.append(
-                    Statement(subject=subject, predicate=predicate, obj=obj, context=text),
+                    Statement(
+                        subject=subject,
+                        predicate=predicate,
+                        obj=obj,
+                        context=text,
+                        evidence=self._build_evidence(fields[1:], source_text=text),
+                    ),
                 )
         return statements
 
@@ -230,7 +239,7 @@ class TextGenerationAPI(
             specification_statement_text_prompt=self.specification_statement_text_prompt,
         )
 
-        return self._prompt(content)
+        return self._prompt(content, self._response_sentence_validator(text, sentence_index=1))
 
     def _render_prompt(self, template_name: str, **context: object) -> str:
         template_path = self.prompts_dir / template_name
@@ -312,6 +321,95 @@ class TextGenerationAPI(
             return relationship_type.negative
         return None
 
+    def _response_sentences(self, response: str, sentence_index: int) -> list[str]:
+        """Return the evidence sentences claimed in a statement response.
+
+        Claims that are the literal "none" or empty make no assertion about the source
+        and are left out.
+
+        Args:
+            response (str): The raw statement response, one line per claimed statement.
+            sentence_index (int): The position of the claimed sentence in a colon-separated
+                response line: 1 for the single-statement text path, 2 for the paths whose
+                lines also name a subject.
+        """
+        sentences = []
+        for raw_line in response.splitlines():
+            fields = [field.strip() for field in raw_line.strip().split(" : ", maxsplit=3)]
+            sentence = fields[sentence_index] if len(fields) > sentence_index else ""
+            if sentence and sentence.lower() != "none":
+                sentences.append(sentence)
+        return sentences
+
+    def _response_sentence_validator(self, source_text: str, sentence_index: int) -> Callable[[str], bool]:
+        """Build a `_prompt` validator that rejects responses claiming unverifiable sentences.
+
+        Every sentence a statement response claims as evidence must occur verbatim
+        (whitespace-normalized) in `source_text`; a hallucinated quote is re-requested by
+        the retry loop instead of entering the output.
+        `InvalidResponseError` carries the rejected response, so the best-effort answer
+        the retry budget leaves behind is re-checked at statement build time as well.
+
+        Args:
+            source_text (str): The text the claimed sentences must come from.
+            sentence_index (int): The position of the claimed sentence in a response line.
+        """
+        return lambda response: all(
+            self._is_verbatim(sentence, source_text)
+            for sentence in self._response_sentences(response, sentence_index)
+        )
+
+    @staticmethod
+    def _is_verbatim(sentence: str, text: str) -> bool:
+        """Check that a claimed sentence occurs in a text, ignoring runs of whitespace.
+
+        Args:
+            sentence (str): The claimed verbatim sentence.
+            text (str): The source text to find it in.
+        """
+        return " ".join(sentence.split()) in " ".join(text.split())
+
+    @staticmethod
+    def _normalize_evidence_field(value: str | None) -> str | None:
+        """Treat a literal "none" or an empty response field as the absence of evidence.
+
+        Args:
+            value (str | None): The raw response field, or None when it was absent.
+        """
+        stripped = value.strip() if value is not None else ""
+        if not stripped or stripped.lower() == "none":
+            return None
+        return stripped
+
+    def _build_evidence(
+        self,
+        fields: Sequence[str],
+        source_text: str,
+        source: str | None = None,
+    ) -> Evidence | None:
+        """Build evidence from the `sentence : reasoning` tail fields of a response line.
+
+        A claimed sentence that does not occur verbatim in `source_text` is dropped, so a
+        quoted-but-unverified sentence never reaches a statement - not even when the retry
+        budget was exhausted and `_prompt` returned the rejected answer best effort. The
+        reasoning is model-generated by contract and kept as returned. When every field is
+        None and no source is given - the model returned no evidence at all - no evidence
+        object is created, so statements without provenance stay free of empty noise.
+
+        Args:
+            fields (Sequence[str]): The trailing response fields, the optional sentence and
+                reasoning in that order; fewer fields than promised are tolerated.
+            source_text (str): The text a claimed sentence must have come from.
+            source (str | None): Origin label stored on the evidence, e.g. "table".
+        """
+        sentence = self._normalize_evidence_field(fields[0]) if len(fields) > 0 else None
+        reasoning = self._normalize_evidence_field(fields[1]) if len(fields) > 1 else None
+        if sentence is not None and not self._is_verbatim(sentence, source_text):
+            sentence = None
+        if sentence is None and reasoning is None and source is None:
+            return None
+        return Evidence(sentence=sentence, reasoning=reasoning, source=source)
+
     def find_named_entities(self, text: str, entity_type: type[NamedEntity]) -> list[NamedEntity]:
         """Find named entities of the given type in the given text.
 
@@ -374,22 +472,31 @@ class TextGenerationAPI(
             base64_image = base64.b64encode(image_file.read()).decode("utf-8")
         return base64_image, mime_type
 
-    def _process_colon_separated_statements_response(
+    def _process_colon_separated_statements_response(  # noqa: PLR0913
         self,
         response: str,
         obj: NamedEntity,
         relationship_type: RelationshipType,
         subject_type: type[NamedEntity],
         context: str,
+        source_text: str,
     ) -> list[Statement]:
         """Process the response from the model that is colon separated.
+
+        Each line is `subject_name : relationship : sentence : reasoning`; lines with
+        fewer fields than promised are tolerated and simply carry no evidence beyond
+        the source.
 
         Args:
             response (str): The response from the model.
             obj (NamedEntity): The object entity.
             relationship_type (RelationshipType): The relationship type to classify.
             subject_type (type[NamedEntity]): The type of subject entity named in the response.
-            context (str): The context stored on the created statements, e.g. "table".
+            context (str): The context stored on the created statements, e.g. "table"; it
+                names exactly where these statements came from, so it is also recorded as
+                the evidence source.
+            source_text (str): The material the claimed sentences are validated against -
+                the table text or the provided text, depending on the path.
         """
         statements = []
         for raw_line in response.splitlines():
@@ -397,11 +504,11 @@ class TextGenerationAPI(
             if " : " not in line:
                 continue
 
-            subject_name, classification = line.split(" : ", 1)
-            subject_name = subject_name.strip()
+            fields = [field.strip() for field in line.split(" : ", maxsplit=3)]
+            subject_name = fields[0]
             if subject_type.lowercase_names:
                 subject_name = subject_name.lower()
-            classification = classification.strip().lower()
+            classification = fields[1].lower()
 
             predicate = self._select_relationship_type(classification, relationship_type)
             if predicate is None:
@@ -413,6 +520,7 @@ class TextGenerationAPI(
                     predicate=predicate,
                     obj=obj,
                     context=context,
+                    evidence=self._build_evidence(fields[2:], source_text, context),
                 ),
             )
 
@@ -472,13 +580,15 @@ class TextGenerationAPI(
             table=table_text,
         )
 
-        if response := self._prompt(content):
+        validator = self._response_sentence_validator(table_text, sentence_index=2)
+        if response := self._prompt(content, validator):
             return self._process_colon_separated_statements_response(
                 response,
                 obj,
                 relationship_type,
                 subject_type,
                 "table",
+                table_text,
             )
         return []
 
@@ -627,7 +737,8 @@ class TextGenerationAPI(
             for img, mime_type in encoded_images
         )
 
-        response = self._prompt(content)
+        validator = self._response_sentence_validator(text, sentence_index=2)
+        response = self._prompt(content, validator)
 
         if response:
             statements.extend(
@@ -637,6 +748,7 @@ class TextGenerationAPI(
                     relationship_type,
                     subject_type,
                     "text and images",
+                    text,
                 ),
             )
         return statements

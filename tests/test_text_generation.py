@@ -16,7 +16,6 @@ from aoptk.literature.find_relevant_publication import FindRelevantPublication
 from aoptk.relationships.relationship_type import Causation
 from aoptk.relationships.relationship_type import Inhibition
 from aoptk.relationships.relationship_type import RelationshipType
-from aoptk.statement import Statement
 from aoptk.text_generation_api import DEFAULT_VISION_MODEL
 from aoptk.text_generation_api import TextGenerationAPI
 from tests.service_availability import require_llm_service
@@ -26,15 +25,6 @@ from tests.service_availability import require_llm_service
 def require_llm() -> None:
     """Require the text generation endpoint before running any test of this module."""
     require_llm_service()
-
-
-def sort_key(s: Statement) -> tuple[str, str, str]:
-    """Sort key for Statement objects.
-
-    Args:
-        s (Statement): Statement object.
-    """
-    return (s.predicate, s.subject.name, s.obj.name)
 
 
 @pytest.mark.openai
@@ -114,7 +104,7 @@ def test_find_gene(text: str, expected: list[str]):
 
 @pytest.mark.openai
 @pytest.mark.parametrize(
-    ("text", "relationship_types", "chemicals", "effects", "expected_statements"),
+    ("text", "relationship_types", "chemicals", "effects", "expected_quads"),
     [
         (
             "Cancer is caused by thioacetamide, not by acetaminophen.",
@@ -122,18 +112,8 @@ def test_find_gene(text: str, expected: list[str]):
             [Chemical(name="acetaminophen"), Chemical(name="thioacetamide")],
             [Effect(name="cancer")],
             [
-                Statement(
-                    subject=Chemical(name="acetaminophen"),
-                    predicate=Causation().negative,
-                    obj=Effect(name="cancer"),
-                    context="Cancer is caused by thioacetamide, not by acetaminophen.",
-                ),
-                Statement(
-                    subject=Chemical(name="thioacetamide"),
-                    predicate=Causation().positive,
-                    obj=Effect(name="cancer"),
-                    context="Cancer is caused by thioacetamide, not by acetaminophen.",
-                ),
+                ("acetaminophen", Causation().negative, "cancer"),
+                ("thioacetamide", Causation().positive, "cancer"),
             ],
         ),
         (
@@ -149,12 +129,7 @@ def test_find_gene(text: str, expected: list[str]):
             [Chemical(name="thioacetamide"), Chemical(name="acetaminophen")],
             [Effect(name="liver fibrosis"), Effect(name="cancer")],
             [
-                Statement(
-                    subject=Chemical(name="acetaminophen"),
-                    predicate=Causation().positive,
-                    obj=Effect(name="liver fibrosis"),
-                    context="Thioacetamide was studied. Acetaminophen caused liver fibrosis.",
-                ),
+                ("acetaminophen", Causation().positive, "liver fibrosis"),
             ],
         ),
     ],
@@ -164,9 +139,15 @@ def test_find_statements(
     relationship_types: list[RelationshipType],
     chemicals: list[Chemical],
     effects: list[Effect],
-    expected_statements: list[Statement],
+    expected_quads: list[tuple[str, str, str]],
 ):
-    """Test find_statements method with multiple subjects and objects."""
+    """Test find_statements method with multiple subjects and objects.
+
+    The evidence is model wording, so statements are compared on their
+    subject/predicate/object/context quad; the evidence fields are checked by contract:
+    a quoted sentence is None or a substring of the input text (whitespace-normalized),
+    the reasoning is a string or None, and the text path never fills section or source.
+    """
     actual = TextGenerationAPI().find_statements(
         text=text,
         subjects=chemicals,
@@ -174,7 +155,17 @@ def test_find_statements(
         relationship_types=relationship_types,
     )
 
-    assert sorted(actual, key=sort_key) == sorted(expected_statements, key=sort_key)
+    actual_quads = sorted((s.subject.name, s.predicate, s.obj.name) for s in actual)
+    assert actual_quads == sorted(expected_quads)
+    for statement in actual:
+        assert statement.context == text
+        evidence = statement.evidence
+        if evidence is None:
+            continue
+        assert evidence.section is None
+        assert evidence.source is None
+        assert evidence.sentence is None or " ".join(evidence.sentence.split()) in " ".join(text.split())
+        assert evidence.reasoning is None or isinstance(evidence.reasoning, str)
 
 
 @pytest.fixture
@@ -211,6 +202,8 @@ def test_statement_table(phthalate_table_data: dict):
         and s.obj.name == "gap junction intercellular communication"
         and s.predicate == Inhibition().positive
         and s.context == "table"
+        and s.evidence is not None
+        and s.evidence.source == "table"
         for s in actual
     )
 

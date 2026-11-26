@@ -16,8 +16,11 @@ Decision rules:
 - VERY IMPORTANT: In all other cases: {{ other_topics }} relationships - return "none".
 
 Output:
-Return exactly one of the following, with no extra text:
-{{ rel_type.positive }}
+- If the answer is {{ rel_type.positive }}, return exactly one line:
+{{ rel_type.positive }} : sentence : reasoning
+    - sentence: the single VERBATIM sentence from the Context that supports the classification, copied exactly; write the word none if the classification rests on the Context as a whole or no single sentence supports it.
+    - reasoning: a short justification of the classification, two sentences maximum.
+- If the answer is {{ rel_type.negative }} or none, return only that label, with no sentence or reasoning:
 {{ rel_type.negative }}
 none
 

@@ -2,16 +2,18 @@ You are an assistant analyzing data from tables related to the {{ object_label }
 Your task is to process the provided information and output the results in this strict format, one per line:
 
 Format:
-{{ subject_label }}_name : relationship
+{{ subject_label }}_name : relationship : sentence : reasoning
 
 Guidelines:
 1. Replace "{{ subject_label }}_name" with the full name of the {{ subject_label }}.
 2. Replace "relationship" with:
 - {{ rel_type.positive }} if the {{ subject_label }} {{ rel_type.positive_verb }} the {{ object_label }} {{ object }}.
 - {{ rel_type.negative }} if the {{ subject_label }} {{ rel_type.negative_verb }} the {{ object_label }} {{ object }}.
-3. No headers, explanations, or extra text may be included in the output.
-4. Respond only with lines matching the format above. Each line must correspond to a single {{ subject_label }} and its relationship.
-5. Handle incomplete or unrelated data as follows:
+3. Replace "sentence" with the VERBATIM text of the relevant table row or cell from the Table that supports the relationship, copied exactly (the Table is given as CSV text); write the word none if no single row or cell supports it.
+4. Replace "reasoning" with a short justification of the classification, two sentences maximum.
+5. No headers, explanations, or extra text may be included in the output.
+6. Respond only with lines matching the format above. Each line must correspond to a single {{ subject_label }} and its relationship.
+7. Handle incomplete or unrelated data as follows:
 - If only partial data is given (e.g., some {{ subject_label }}s mentioned but not all {{ object_label }}s), include only the {{ subject_label }}s with identifiable {{ object_label }}s.
 - If no relevant data ({{ subject_label }}s or {{ object }} {{ object_label }}s) is provided, output "none".
 {{ prompt_guidance }}

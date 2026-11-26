@@ -1,11 +1,28 @@
 from types import SimpleNamespace
+import pandas as pd
 import pytest
 from pytest_mock import MockerFixture
 from aoptk.chemical import Chemical
 from aoptk.effect import Effect
+from aoptk.evidence import Evidence
 from aoptk.gene import Gene
 from aoptk.relationships.relationship_type import Inhibition
 from aoptk.text_generation_api import TextGenerationAPI
+
+STATEMENT_TEXT = "Thioacetamide inhibits liver fibrosis. Ethanol was used as a control."
+# Tables are rendered to the LLM as `to_csv(index=False)` text, so a claimed evidence sentence
+# must occur in that CSV text; this frame's cells provide exactly the sentences quoted below.
+TABLE_DF = pd.DataFrame(
+    {
+        "chemical": ["thioacetamide"],
+        "observation": ["Thioacetamide inhibits liver fibrosis."],
+    },
+)
+SENTENCE = "Thioacetamide inhibits liver fibrosis."
+REASONING = "It states the inhibition directly."
+# A sentence the source texts never contain; build-time validation must drop it.
+UNVERIFIED_SENTENCE = "Ethanol inhibits liver fibrosis."
+UNVERIFIED_REASONING = "The second sentence implies it."
 
 
 @pytest.mark.parametrize(
@@ -119,3 +136,141 @@ def test_find_statements_rejects_mixed_subject_types():
             objects=[Effect("liver fibrosis")],
             relationship_types=[Inhibition()],
         )
+
+
+@pytest.mark.parametrize(
+    ("mock_prompt_response", "expected_predicate", "expected_sentence", "expected_reasoning"),
+    [
+        (f"inhibition : {SENTENCE} : {REASONING}", "inhibition", SENTENCE, REASONING),
+        ("inhibition", "inhibition", None, None),
+        (f"inhibition : {SENTENCE}", "inhibition", SENTENCE, None),
+        (
+            "inhibition : none : The classification rests on the text as a whole.",
+            "inhibition",
+            None,
+            "The classification rests on the text as a whole.",
+        ),
+        (f"inhibition : {SENTENCE} : none", "inhibition", SENTENCE, None),
+        ("inhibition : none : none", "inhibition", None, None),
+        ("no inhibition", "no inhibition", None, None),
+        ("none", None, None, None),
+        ("activation", None, None, None),
+        (f"inhibition : {UNVERIFIED_SENTENCE} : {UNVERIFIED_REASONING}", "inhibition", None, UNVERIFIED_REASONING),
+    ],
+)
+def test_find_statements_parses_evidence_from_the_response(
+    mocker: MockerFixture,
+    mock_prompt_response: str,
+    expected_predicate: str | None,
+    expected_sentence: str | None,
+    expected_reasoning: str | None,
+):
+    """The text response carries `relationship : sentence : reasoning`, and fewer fields are tolerated.
+
+    A quoted sentence the source does not contain is dropped while the statement and its
+    reasoning survive: `_prompt` is mocked here, so no retry can repair the answer and the
+    build-time re-check is what keeps the unverified quote out of the statement.
+    """
+    api = TextGenerationAPI(api_key="mock-api-key")
+    mocker.patch.object(api, "_prompt", return_value=mock_prompt_response)
+
+    statements = api.find_statements(
+        STATEMENT_TEXT,
+        subjects=[Chemical("thioacetamide")],
+        objects=[Effect("liver fibrosis")],
+        relationship_types=[Inhibition()],
+    )
+
+    assert len(statements) == (1 if expected_predicate else 0)
+    if not expected_predicate:
+        return
+    statement = statements[0]
+    assert statement.predicate == expected_predicate
+    assert statement.context == STATEMENT_TEXT
+    if expected_sentence is None and expected_reasoning is None:
+        assert statement.evidence is None
+        return
+    assert statement.evidence is not None
+    assert statement.evidence.section is None
+    assert statement.evidence.source is None
+    assert statement.evidence.sentence == expected_sentence
+    assert statement.evidence.reasoning == expected_reasoning
+
+
+@pytest.mark.parametrize(
+    ("mock_prompt_response", "expected_evidence"),
+    [
+        (
+            f"thioacetamide : inhibition : {SENTENCE} : {REASONING}",
+            Evidence(sentence=SENTENCE, reasoning=REASONING, source="table"),
+        ),
+        ("thioacetamide : inhibition", Evidence(source="table")),
+        (
+            f"thioacetamide : inhibition : {UNVERIFIED_SENTENCE} : {UNVERIFIED_REASONING}",
+            Evidence(reasoning=UNVERIFIED_REASONING, source="table"),
+        ),
+        ("thioacetamide : inhibition : none : none", Evidence(source="table")),
+    ],
+)
+def test_find_statements_in_table_populates_evidence(
+    mocker: MockerFixture,
+    mock_prompt_response: str,
+    expected_evidence: Evidence,
+):
+    """Every table statement carries evidence naming the table as its source, plus whatever the line quoted."""
+    api = TextGenerationAPI(api_key="mock-api-key")
+    mocker.patch.object(api, "_prompt", return_value=mock_prompt_response)
+
+    statements = api.find_statements_in_table(
+        table_df=TABLE_DF,
+        objects=[Effect("liver fibrosis")],
+        relationship_types=[Inhibition()],
+        subject_type=Chemical,
+    )
+
+    assert len(statements) == 1
+    statement = statements[0]
+    assert statement.context == "table"
+    assert statement.evidence == expected_evidence
+
+
+def test_find_statements_in_table_skips_lines_without_a_relationship(mocker: MockerFixture):
+    """Lines without a separator or with an unrecognized relationship are skipped, evidence or not."""
+    api = TextGenerationAPI(api_key="mock-api-key")
+    mocker.patch.object(
+        api,
+        "_prompt",
+        return_value=f"narration about the table\nthioacetamide : activation : {SENTENCE} : Wrong type.",
+    )
+
+    statements = api.find_statements_in_table(
+        table_df=TABLE_DF,
+        objects=[Effect("liver fibrosis")],
+        relationship_types=[Inhibition()],
+        subject_type=Chemical,
+    )
+
+    assert statements == []
+
+
+def test_find_statements_in_text_and_images_populates_evidence(mocker: MockerFixture):
+    """Statements from the text and images path carry evidence naming that source."""
+    api = TextGenerationAPI(api_key="mock-api-key")
+    mocker.patch.object(
+        api,
+        "_prompt",
+        return_value="thioacetamide : inhibition : none : The figure shows the inhibition.",
+    )
+
+    statements = api.find_statements_in_text_and_images(
+        text=STATEMENT_TEXT,
+        image_paths=["tests/test_data/test_figures/gjic.jpeg"],
+        objects=[Effect("liver fibrosis")],
+        relationship_types=[Inhibition()],
+        subject_type=Chemical,
+    )
+
+    assert len(statements) == 1
+    statement = statements[0]
+    assert statement.context == "text and images"
+    assert statement.evidence == Evidence(reasoning="The figure shows the inhibition.", source="text and images")
