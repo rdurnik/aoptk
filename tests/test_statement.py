@@ -1,5 +1,6 @@
 from aoptk.chemical import Chemical
 from aoptk.effect import Effect
+from aoptk.evidence import Evidence
 from aoptk.gene import Gene
 from aoptk.relationships.relationship_type import Causation
 from aoptk.relationships.relationship_type import Inhibition
@@ -70,3 +71,86 @@ def test_statement_str():
     )
 
     assert str(statement) == "thioacetamide inhibition liver fibrosis (context=some context)"
+
+
+def test_statement_evidence_defaults_to_none():
+    """Statements stay constructible without evidence, as before the evidence field existed."""
+    statement = Statement(
+        subject=Chemical("thioacetamide"),
+        predicate="inhibition",
+        obj=Effect("liver fibrosis"),
+        context="some context",
+    )
+
+    assert statement.evidence is None
+    assert statement == Statement(
+        subject=Chemical("thioacetamide"),
+        predicate="inhibition",
+        obj=Effect("liver fibrosis"),
+        context="some context",
+    )
+
+
+def test_statement_to_dict_without_evidence():
+    """The evidence keys are present as None when the statement carries no evidence."""
+    statement = Statement(
+        subject=Chemical("thioacetamide"),
+        predicate="inhibition",
+        obj=Effect("liver fibrosis"),
+        context="some context",
+    )
+
+    assert statement.to_dict() == {
+        "subject": "thioacetamide",
+        "predicate": "inhibition",
+        "object": "liver fibrosis",
+        "source": None,
+        "section": None,
+        "sentence": None,
+        "reasoning": None,
+    }
+
+
+def test_statement_to_dict_flattens_evidence():
+    """The evidence fields appear flattened next to subject, predicate and object."""
+    statement = Statement(
+        subject=Chemical("thioacetamide"),
+        predicate="inhibition",
+        obj=Effect("liver fibrosis"),
+        context="some context",
+        evidence=Evidence(
+            sentence="Thioacetamide inhibits liver fibrosis.",
+            reasoning="Stated directly.",
+            source="table",
+        ),
+    )
+
+    assert statement.to_dict() == {
+        "subject": "thioacetamide",
+        "predicate": "inhibition",
+        "object": "liver fibrosis",
+        "source": "table",
+        "section": None,
+        "sentence": "Thioacetamide inhibits liver fibrosis.",
+        "reasoning": "Stated directly.",
+    }
+
+
+def test_statement_str_with_evidence():
+    """The string form carries the evidence fields that are populated."""
+    statement = Statement(
+        subject=Chemical("thioacetamide"),
+        predicate="inhibition",
+        obj=Effect("liver fibrosis"),
+        context="some context",
+        evidence=Evidence(
+            sentence="Thioacetamide inhibits liver fibrosis.",
+            reasoning="Stated directly.",
+            source="table",
+        ),
+    )
+
+    assert str(statement) == (
+        "thioacetamide inhibition liver fibrosis (context=some context, source=table, "
+        "sentence=Thioacetamide inhibits liver fibrosis., reasoning=Stated directly.)"
+    )
