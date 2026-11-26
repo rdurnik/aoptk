@@ -14,14 +14,24 @@ litellm_api_key = os.getenv("LITELLM_API_KEY")
 
 
 def write_statements(publication_id: str, statements: list[Statement]) -> None:
-    """Writes the statements to a TSV file."""
+    """Writes the statements, with their evidence, to a TSV file."""
     Path("relationships").mkdir(exist_ok=True)
     with Path(f"relationships/{publication_id}.tsv").open("w") as f_out:
-        f_out.write("id\tchemical\teffect\trelationship\n")
-        f_out.writelines(
-            f"{publication_id}\t{statement.subject}\t{statement.obj}\t{statement.predicate}\n"
-            for statement in statements
-        )
+        f_out.write("id\tchemical\teffect\trelationship\tsource\tsection\tsentence\treasoning\n")
+        for statement in statements:
+            values = statement.to_dict()
+            row = [
+                publication_id,
+                values["subject"],
+                values["object"],
+                values["predicate"],
+                values["source"],
+                values["section"],
+                values["sentence"],
+                values["reasoning"],
+            ]
+            # Whitespace runs inside TSV cells would break the one-statement-per-row layout.
+            f_out.write("\t".join("none" if value is None else " ".join(str(value).split()) for value in row) + "\n")
 
 
 def write_chemicals(publication_id: str, chemicals: list[Chemical]) -> None:
